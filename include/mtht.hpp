@@ -70,7 +70,6 @@ inline uint64_t hash_word(uint64_t x) {
     uint64_t a = static_cast<uint64_t>(product >> 64);
     uint64_t b = static_cast<uint64_t>(product);
     uint64_t h = a ^ b;
-    h ^= (h << 31) | (h >> 33);
     return h;
 }
 
@@ -309,19 +308,9 @@ inline T read_as(const void* ptr) {
 
 // 8-bit fingerprint of a key: the filter that stands in for the key in a slot.
 //
-// The bits of h are spoken for elsewhere, so the fingerprint takes a byte clear
-// of all of them rather than mixing a shared one:
-//   [15..0]  the low half, so a fingerprint there would agree exactly for keys
-//            that already share a home slot -- the one case the filter exists
-//            to reject.
-//   [47..16] the T2 band index
-//   [63..56] the top byte, clear of the pointer, the band index and the low
-//            half. The header of an entry is [63..62] state, [61..54]
-//            fingerprint, [53..48] D_max; the fingerprint rides in [61..54], so
-//            its tag has to be the byte at that position.
-// hash_key avalanches all 64 bits before this point.
+// We want to take bits not used by t1 and t2 table position.
 inline uint8_t fingerprint_of_hash(uint64_t h) {
-    return static_cast<uint8_t>(h >> 54);
+    return static_cast<uint8_t>(h >> 56);
 }
 
 
@@ -732,8 +721,7 @@ public:
             Entry& next_right = t1_[far_right];
             if (!is_occupied(next_right)) {
                 // right is homed at right_idx: its mask bit moves self -> plus.
-                const uint8_t rs = get_state(right);
-                set_state(right, (rs & ~MASK_SELF) | MASK_PLUS);
+                right.word ^= uint64_t(MASK_SELF | MASK_PLUS) << STATE_SHIFT;
                 shift_entry(right, next_right);
                 return write_slot(right, home, MASK_PLUS, fp, val);
             }
@@ -752,11 +740,11 @@ public:
                 const bool plus = s_left & MASK_PLUS;
                 shift_entry(plus ? home : left, next_left);
                 if (plus) {
-                    set_state(left, (s_left & ~MASK_PLUS) | MASK_MINUS);
+                    set_state(left, (MASK_SELF | MASK_MINUS));
                     return write_slot(home, home, MASK_SELF, fp, val);
                 }
                 // left is its own home; its mask bit moves self -> minus.
-                set_state(left, (s_left & ~MASK_SELF) | MASK_MINUS);
+                set_state(left, MASK_MINUS);
                 return write_slot(left, home, MASK_MINUS, fp, val);
             }
         }
@@ -815,8 +803,7 @@ public:
             const uint64_t far_right = (hh + 2) & mask1_;
             Entry& next_right = t1_[far_right];
             if (!is_occupied(next_right)) {
-                const uint8_t rs = get_state(right);
-                set_state(right, (rs & ~MASK_SELF) | MASK_PLUS);
+                right.word ^= uint64_t(MASK_SELF | MASK_PLUS) << STATE_SHIFT;
                 shift_entry(right, next_right);
                 return write_slot(right, home, MASK_PLUS, fp, val);
             }
@@ -830,10 +817,10 @@ public:
                 const bool plus = s_left & MASK_PLUS;
                 shift_entry(plus ? home : left, next_left);
                 if (plus) {
-                    set_state(left, (s_left & ~MASK_PLUS) | MASK_MINUS);
+                    set_state(left, (MASK_SELF | MASK_MINUS));
                     return write_slot(home, home, MASK_SELF, fp, val);
                 }
-                set_state(left, (s_left & ~MASK_SELF) | MASK_MINUS);
+                set_state(left, MASK_MINUS);
                 return write_slot(left, home, MASK_MINUS, fp, val);
             }
         }
