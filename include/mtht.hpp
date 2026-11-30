@@ -625,12 +625,13 @@ public:
 
     Entry* slot_for_key_T2(uint64_t hh, const void* key, std::size_t key_len, uint8_t fp,
                            uint8_t max_offset) {
-        uint64_t base_t2 = (hh >> 32) & mask2_;
+        uint64_t base_t2 = hh >> 32;
 
-        for (int off = static_cast<int>(max_offset) - 1; off >= 0; --off) {
+        int off = static_cast<int>(max_offset) - 1;
+        do {
             Entry& e = t2_[(base_t2 + static_cast<uint64_t>(off)) & mask2_];
             if (get_state(e) == T2_LIVE && slot_holds_fp(e, key, key_len, fp)) return &e;
-        }
+        } while (--off >= 0);
         if (max_offset == DMAX_SENTINEL) {
             for (uint64_t off = max_offset; off < n2_; ++off) {
                 Entry& e = t2_[(base_t2 + off) & mask2_];
@@ -643,12 +644,13 @@ public:
 
     __attribute__((noinline))
     Entry* slot_for_key_T2_8(uint64_t hh, uint64_t key_val, uint8_t fp, uint8_t max_offset) {
-        uint64_t base_t2 = (hh >> 32) & mask2_;
+        uint64_t base_t2 = hh >> 32;
 
-        for (int off = static_cast<int>(max_offset) - 1; off >= 0; --off) {
+        int off = static_cast<int>(max_offset) - 1;
+        do {
             Entry& e = t2_[(base_t2 + static_cast<uint64_t>(off)) & mask2_];
             if (get_state(e) == T2_LIVE && slot_holds_fp_8(e, key_val, fp)) return &e;
-        }
+        } while (--off >= 0);
         if (max_offset == DMAX_SENTINEL) {
             for (uint64_t off = max_offset; off < n2_; ++off) {
                 Entry& e = t2_[(base_t2 + off) & mask2_];
@@ -894,13 +896,14 @@ public:
 
     __attribute__((noinline))
     void* find_in_T2_8(uint64_t hh, uint64_t key_val, uint8_t fp, uint8_t max_offset) const {
-        uint64_t base_t2 = (hh >> 32) & mask2_;
+        uint64_t base_t2 = hh >> 32;
 
-        for (int off = static_cast<int>(max_offset) - 1; off >= 0; --off) {
+        int off = static_cast<int>(max_offset) - 1;
+        do {
             const Entry& e = t2_[(base_t2 + static_cast<uint64_t>(off)) & mask2_];
             if (get_state(e) == T2_LIVE && slot_holds_fp_8(e, key_val, fp))
                 return decode_pointer(e.word);
-        }
+        } while (--off >= 0);
         if (max_offset == DMAX_SENTINEL) {
             for (uint64_t off = max_offset; off < n2_; ++off) {
                 const Entry& e = t2_[(base_t2 + off) & mask2_];
@@ -1079,14 +1082,15 @@ private:
 
     void* find_in_T2(uint64_t hh, const void* key, std::size_t key_len, uint8_t fp,
                      uint8_t max_offset) const {
-        uint64_t base_t2 = (hh >> 32) & mask2_;
+        uint64_t base_t2 = hh >> 32;
 
-        for (int off = static_cast<int>(max_offset) - 1; off >= 0; --off) {
+        int off = static_cast<int>(max_offset) - 1;
+        do {
             const Entry& e = t2_[(base_t2 + static_cast<uint64_t>(off)) & mask2_];
             if (get_state(e) == T2_LIVE && slot_holds_fp(e, key, key_len, fp)) {
                 return decode_pointer(e.word);
             }
-        }
+        } while (--off >= 0);
 
         if (max_offset == DMAX_SENTINEL) {
             for (uint64_t off = max_offset; off < n2_; ++off) {
@@ -1176,7 +1180,7 @@ private:
             }
         }
 
-        uint64_t base_t2 = (hh >> 32) & mask2_;
+        uint64_t base_t2 = hh >> 32;
 
         for (uint64_t off = 0; off < n2_; ++off) {
             uint64_t idx = (base_t2 + off) & mask2_;
