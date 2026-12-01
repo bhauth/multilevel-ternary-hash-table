@@ -73,7 +73,7 @@ inline uint64_t hash_word(uint64_t x) {
     return h;
 }
 
-uint64_t mix128(uint64_t x, uint64_t y) {
+inline uint64_t mix128(uint64_t x, uint64_t y) {
     unsigned __int128 product = static_cast<unsigned __int128>(x) * y;
     uint64_t a = static_cast<uint64_t>(product >> 64);
     uint64_t b = static_cast<uint64_t>(product);
@@ -172,14 +172,6 @@ inline void set_state(Entry& e, uint8_t s) {
 
 inline bool is_occupied(const Entry& e) { return (e.word & OCC_BIT) != 0; }
 
-// The mask bit that names `slot_idx` from the home at `home_idx`. Compared
-// modulo the table size, so home + 1 wraps to slot 0 at the last slot.
-inline uint8_t mask_bit_for(uint64_t slot_idx, uint64_t home_idx, uint64_t mask1) {
-    if (slot_idx == home_idx) return MASK_SELF;
-    if (slot_idx == ((home_idx + 1) & mask1)) return MASK_PLUS;
-    return MASK_MINUS;
-}
-
 inline uint8_t get_t2_max_offset(const Entry& e) {
     return static_cast<uint8_t>((e.word >> DMAX_SHIFT) & DMAX_MASK);
 }
@@ -236,15 +228,14 @@ static constexpr std::size_t PL_HEAD_BYTES = 8;
 static constexpr uint64_t PL_DEAD = 1ULL;
 static constexpr int PL_DATA_SHIFT = 32;
 static constexpr int PL_KEY_SHIFT = 1;
-static constexpr uint64_t PL_KEY_MASK = 0x7FFFFFFFULL; // 31 bits
 
 inline constexpr uint64_t pack_len(std::size_t key_len, std::size_t data_len) {
     return (static_cast<uint64_t>(data_len) << PL_DATA_SHIFT) |
            (static_cast<uint64_t>(key_len) << PL_KEY_SHIFT);
 }
 
-inline std::size_t packed_key_len(uint64_t packed) {
-    return static_cast<std::size_t>((packed & PL_KEY_MASK) >> PL_KEY_SHIFT);
+inline uint32_t packed_key_len(uint64_t packed) {
+    return static_cast<uint32_t>(packed) >> 1;  // PL_KEY_SHIFT
 }
 
 inline std::size_t packed_data_len(uint64_t packed) {
@@ -259,10 +250,15 @@ inline uint64_t read_packed_len(const void* rec) {
     return p;
 }
 
+// The record header 8 bytes before the key a find or iter pointer refers to.
+inline uint64_t packed_len_at(const void* ptr) {
+    return read_packed_len(static_cast<const unsigned char*>(ptr) - PL_HEAD_BYTES);
+}
+
 // ptr is what find and iter hand out: the key, with the record header 8 bytes
 // before it and the value just past the key.
 inline std::size_t key_len_at(const void* ptr) {
-    return packed_key_len(read_packed_len(static_cast<const unsigned char*>(ptr) - PL_HEAD_BYTES));
+    return packed_key_len(packed_len_at(ptr));
 }
 
 inline const unsigned char* data_ptr_at(const void* ptr) {
@@ -273,10 +269,7 @@ inline const unsigned char* data_ptr_at(const void* ptr) {
 // false for nullptr.
 inline bool ptr_is_live(const void* ptr) {
     if (!ptr) return false;
-    uint64_t packed = 0;
-    std::memcpy(&packed, static_cast<const unsigned char*>(ptr) - PL_HEAD_BYTES,
-                sizeof packed);
-    return packed_is_live(packed);
+    return packed_is_live(packed_len_at(ptr));
 }
 
 // The key a find or iter pointer refers to.
@@ -288,11 +281,10 @@ inline std::string_view read_key(const void* ptr) {
 // The value a find or iter pointer refers to.
 inline std::string_view read_str(const void* ptr) {
     if (!ptr) return {};
-    uint64_t packed = 0;
-    std::memcpy(&packed, static_cast<const unsigned char*>(ptr) - PL_HEAD_BYTES,
-                sizeof packed);
-    return std::string_view(reinterpret_cast<const char*>(data_ptr_at(ptr)),
-                            packed_data_len(packed));
+    const uint64_t packed = packed_len_at(ptr);
+    return std::string_view(
+        reinterpret_cast<const char*>(ptr) + packed_key_len(packed),
+        packed_data_len(packed));
 }
 
 // The value a find or iter pointer refers to, copied out as a fixed-size type.
@@ -315,7 +307,7 @@ inline uint8_t fingerprint_of_hash(uint64_t h) {
 
 
 inline uint8_t get_fingerprint(const Entry& e) {
-    return static_cast<uint8_t>((e.word >> FP_SHIFT) & FP_MASK);
+    return static_cast<uint8_t>(e.word >> FP_SHIFT);
 }
 
 // The item in a slot: its record pointer, whether the slot is occupied, and the
@@ -351,9 +343,7 @@ inline void shift_entry(Entry& src, Entry& dst) {
 inline bool slot_holds_fp_8(const Entry& e, uint64_t key_val, uint8_t fp) {
     if (get_fingerprint(e) != fp) return false;
     const auto* k = static_cast<const unsigned char*>(decode_pointer(e.word));
-    uint64_t packed;
-    std::memcpy(&packed, k - PL_HEAD_BYTES, sizeof packed);
-    if (packed_key_len(packed) != 8) return false;
+    if (packed_key_len(packed_len_at(k)) != 8) return false;
     return read_word(k) == key_val;
 }
 
@@ -362,9 +352,7 @@ inline bool slot_holds_fp(const Entry& e, const void* key, std::size_t len, uint
     const auto* k = static_cast<const unsigned char*>(decode_pointer(e.word));
     // A stored key of another length can never equal the probe, so compare the
     // stored length before touching the key bytes.
-    uint64_t packed;
-    std::memcpy(&packed, k - PL_HEAD_BYTES, sizeof packed);
-    if (packed_key_len(packed) != len) return false;
+    if (packed_key_len(packed_len_at(k)) != len) return false;
     return fast_memeq(reinterpret_cast<const char*>(k), static_cast<const char*>(key), len);
 }
 
@@ -597,32 +585,6 @@ public:
         return insert_place_8(key_val, hh, rec, true);
     }
 
-    Entry* slot_for_key(const void* key, std::size_t key_len, uint64_t hh, uint8_t fp,
-                        bool& in_t1) {
-        Entry& home = t1_[hh & mask1_];
-        const uint8_t s_home = get_state(home);
-        if ((s_home & MASK_SELF) && slot_holds_fp(home, key, key_len, fp)) {
-            in_t1 = true;
-            return &home;
-        }
-
-        // A neighbour can only hold this key if home's mask says so.
-        if (s_home & MASK_PLUS) {
-            Entry& n1 = t1_[(hh + 1) & mask1_];
-            if (slot_holds_fp(n1, key, key_len, fp)) { in_t1 = true; return &n1; }
-        }
-        if (s_home & MASK_MINUS) {
-            Entry& n2 = t1_[(hh - 1) & mask1_];
-            if (slot_holds_fp(n2, key, key_len, fp)) { in_t1 = true; return &n2; }
-        }
-
-        uint8_t max_offset = get_t2_max_offset(home);
-        if (max_offset == 0) return nullptr;
-        Entry* e = slot_for_key_T2(hh, key, key_len, fp, max_offset);
-        if (e) in_t1 = false;
-        return e;
-    }
-
     Entry* slot_for_key_T2(uint64_t hh, const void* key, std::size_t key_len, uint8_t fp,
                            uint8_t max_offset) {
         uint64_t base_t2 = hh >> 32;
@@ -833,9 +795,9 @@ public:
     // returns pointer to key; everything can be recovered from that
     void* find(uint64_t key) const { return find_key_8_val(key); }
     void* find(std::string_view key) const {
-        if (key.size() == 8) return find_key_8(key.data());
-        return find_key(key.data(), key.size());
+        return find(key.data(), key.size());
     }
+
     void* find(const void* key, std::size_t key_len) const {
         if (key_len == 8) return find_key_8(key);
         return find_key(key, key_len);
@@ -846,9 +808,10 @@ public:
         void* ptr = key.size() == 8 ? find_key_8(key.data())
                                     : find_key(key.data(), key.size());
         if (!ptr) return {};
-        const std::size_t n = packed_data_len(read_packed_len(
-            static_cast<const unsigned char*>(ptr) - PL_HEAD_BYTES));
-        return std::string(reinterpret_cast<const char*>(data_ptr_at(ptr)), n);
+        const uint64_t packed = packed_len_at(ptr);
+        return std::string(
+            reinterpret_cast<const char*>(ptr) + packed_key_len(packed),
+            packed_data_len(packed));
     }
 
     // The value, copied out as a fixed-size type: T is read from the stored
@@ -858,10 +821,10 @@ public:
     T find_as(std::string_view key) const {
         const std::size_t n = key.size();
         const void* p = n == 8 ? find_key_8(key.data()) : find_key(key.data(), n);
-        if (!p) return T{};
-        T v{};
-        std::memcpy(&v, data_ptr_at(p), sizeof v);
-        return v;
+        T output{};
+        if (!p) return output;
+        std::memcpy(&output, static_cast<const unsigned char*>(p) + n, sizeof output);
+        return output;
     }
 
 
@@ -1010,9 +973,7 @@ public:
             void* const found = find(key, packed_key_len(packed));
             if (!found) continue;
 
-            const unsigned char* const found_rec =
-                static_cast<const unsigned char*>(found) - PL_HEAD_BYTES;
-            if (packed_is_live(read_packed_len(found_rec))) {
+            if (packed_is_live(packed_len_at(found))) {
                 key_store_.mark_dead(found); // first appearance, served here
                 return found;
             }
@@ -1115,28 +1076,56 @@ private:
             key_len == 8 ? hash_(read_word(key)) : hash_(key, key_len);
         const uint8_t fp = fingerprint_of_hash(hh);
 
-        bool in_t1 = false;
-        Entry* e = slot_for_key(key, key_len, hh, fp, in_t1);
-        if (!e) return false;
+        // The probe is the discriminator: a T1 hit is one home's mask naming a
+        // slot, a T2 hit is the home's spill offset finding it in T2.
+        Entry& home = t1_[hh & mask1_];
+        const uint8_t s_home = get_state(home);
 
+        Entry* e = nullptr;
+        uint8_t bit;
+        if ((s_home & MASK_SELF) && slot_holds_fp(home, key, key_len, fp)) {
+            e = &home; bit = MASK_SELF;
+            goto delete_t1;
+        }
+        if (s_home & MASK_PLUS) {
+            Entry& n1 = t1_[(hh + 1) & mask1_];
+            if (slot_holds_fp(n1, key, key_len, fp)) {
+                e = &n1; bit = MASK_PLUS;
+                goto delete_t1;
+            }
+        }
+        if (s_home & MASK_MINUS) {
+            Entry& n2 = t1_[(hh - 1) & mask1_];
+            if (slot_holds_fp(n2, key, key_len, fp)) {
+                e = &n2; bit = MASK_MINUS;
+                goto delete_t1;
+            }
+        }
+        goto check_t2;
+
+    delete_t1:
+        // The slot's state belongs to its own home; only the item bits go.
         key_store_.mark_dead(decode_pointer(e->word));
         ++deleted_;
-        if (in_t1) {
-            // The slot's state belongs to its own home; only the item bits go.
-            e->word &= ~ITEM_MASK;
-            // Its home's mask still names this slot. Clear that bit, then let a
-            // neighbouring item homed at the freed slot move in.
-            Entry& home = t1_[hh & mask1_];
-            const uint64_t home_i = hh & mask1_;
-            const uint8_t bit = mask_bit_for(static_cast<uint64_t>(e - t1_), home_i, mask1_);
-            home.word &= ~(static_cast<uint64_t>(bit) << STATE_SHIFT);
-            pull_neighbors_home(static_cast<uint64_t>(e - t1_));
-        } else {
-            // T2 slots carry no mask; the three state bits hold only the marker,
-            // so replace them wholesale and leave the item bits for reuse.
-            set_state(*e, T2_TOMBSTONE);
-            --t2_count_;
-        }
+        e->word &= ~ITEM_MASK;
+        // Its home's mask still names this slot. Clear that bit, then let a
+        // neighbouring item homed at the freed slot move in.
+        home.word &= ~(static_cast<uint64_t>(bit) << STATE_SHIFT);
+        pull_neighbors_home(static_cast<uint64_t>(e - t1_));
+        return true;
+
+    check_t2:
+        const uint8_t max_offset = get_t2_max_offset(home);
+        if (!max_offset) return false;
+        e = slot_for_key_T2(hh, key, key_len, fp, max_offset);
+        if (!e) return false;
+
+        // T2 slots carry no mask; the three state bits hold only the marker,
+        // so replace them wholesale and leave the item bits for reuse.
+        key_store_.mark_dead(decode_pointer(e->word));
+        ++deleted_;
+        set_state(*e, T2_TOMBSTONE);
+        --t2_count_;
         return true;
     }
 
